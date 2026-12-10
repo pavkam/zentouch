@@ -27,7 +27,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var targets: [ScreenTarget] = []
     private var controllerAvailable = false
-    private var message = "Use the menu bar to enable touch input."
+    private var message = "Turn on touch input to tap, scroll and swipe on your ZenScreen."
     private var lastPermissions: PermissionState?
     private var latestFrame = TouchFrame(scanTime: 0, touches: [])
     private var latestFrameAt = 0.0
@@ -157,6 +157,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
             view.onInputSettings = { [weak self] in self?.openPrivacy(input: true) }
             view.onAccessibilitySettings = { [weak self] in self?.openPrivacy(input: false) }
             view.onLogs = { [weak self] in self?.showLogs() }
+            view.onHelp = { [weak self] in self?.showHelp() }
             view.onLoginChange = { [weak self] enabled in
                 guard let self else { return }
                 self.loginItemError = nil
@@ -183,6 +184,13 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
                 self.preferences.setGesture(feature, enabled: enabled)
                 self.session.updateGestureOptions(self.preferences.gestureOptions)
                 diagnostics.record("app.gesture.changed", ["gesture": feature.rawValue, "enabled": enabled])
+                self.updatePresentation()
+            }
+            view.onSettleDelayChange = { [weak self] seconds in
+                guard let self else { return }
+                self.preferences.fingerSettleDelay = seconds
+                self.session.updateGestureOptions(self.preferences.gestureOptions)
+                diagnostics.record("app.fingerSettleDelay.changed", ["milliseconds": Int((seconds * 1000).rounded())])
                 self.updatePresentation()
             }
             view.onIndicatorsChange = { [weak self] enabled in
@@ -218,7 +226,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
             }
             setMessage(
                 kind == .input
-                    ? "Touch input is active. Tap or drag with one finger; scroll with two; swipe with three."
+                    ? "Tap or drag with one finger, scroll with two and swipe with three."
                     : "Testing finger contacts. This test sends no clicks or scrolling.")
         } catch {
             setMessage(error.localizedDescription)
@@ -234,7 +242,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
         recovery.request(false)
         let wasRunning = session.state.isRunning
         session.stop()
-        if !wasRunning { setMessage("Touch input stopped. Automatic resuming is disabled.") }
+        if !wasRunning { setMessage("Touch input stays off until you turn it on again.") }
         updatePresentation()
     }
 
@@ -566,6 +574,11 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
                 preferenceChecks["individualChoicesPersist"] =
                     reopened.missionControl && !reopened.desktops && !reopened.appExpose && !reopened.pinch
                     && !reopened.clicks && reopened.scrolling
+                preferenceChecks["settleDelayDefaultsTo50ms"] =
+                    AppPreferences(defaults: defaults).fingerSettleDelay == GestureOptions.defaultFingerSettleDelay
+                stored.fingerSettleDelay = 0.1
+                preferenceChecks["settleDelayPersists"] =
+                    AppPreferences(defaults: defaults).gestureOptions.fingerSettleDelay == 0.1
                 defaults.removePersistentDomain(forName: suite)
             }
             var hardwareChecks: [String: Bool] = [:]

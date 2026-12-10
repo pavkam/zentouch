@@ -14,6 +14,9 @@ private final class RoutingFixture {
     var delivered: [(CGEventType, InputWindow, Int64)] = []
     var delayed = false
     var work: (() -> Void)?
+    var system: [(CGEventType, CGPoint)] = []
+    var restored: [CGPoint] = []
+    var pointer = CGPoint(x: 900, y: 700)
     lazy var router = WindowEventRouter(
         environment: WindowRoutingEnvironment(
             windows: { [unowned self] _ in visible },
@@ -27,7 +30,10 @@ private final class RoutingFixture {
                 return event.copy()
             },
             deliver: { _, _ in },
-            afterActivation: { [unowned self] in work = $0 }))
+            afterActivation: { [unowned self] in work = $0 },
+            postSystem: { [unowned self] in system.append(($0.type, $0.location)) },
+            pointerLocation: { [unowned self] in pointer },
+            restorePointer: { [unowned self] in restored.append($0) }))
     init() {
         visible = [b, a]
         existing = visible
@@ -204,4 +210,33 @@ func windowRoutingCancelsQueuedInputWhenSessionIsReleased() throws {
     router = nil
     scheduled?()
     try expect(delivered == 0)
+}
+
+func stationaryTapsOnSystemUIUseARealClickAndRestoreThePointer() throws {
+    let f = RoutingFixture()
+    let menuBar = CGPoint(x: 200, y: 10)
+    // The menu bar isn't an app window: discovery finds nothing there.
+    f.visible = []
+    try f.send(.leftMouseDown, menuBar)
+    try f.send(.leftMouseUp, menuBar)
+    try expect(f.system.map { $0.0 } == [.leftMouseDown, .leftMouseUp] && f.system.allSatisfy { $0.1 == menuBar })
+    try expect(f.delivered.isEmpty && f.activates.isEmpty && f.restored == [f.pointer])
+    // An open menu or the Dock is a window, but at system level.
+    let menu = InputWindow(id: 300, pid: 333, bounds: CGRect(x: 150, y: 20, width: 200, height: 300), layer: 101)
+    f.visible = [menu]
+    f.existing = [menu]
+    try f.send(.leftMouseDown, CGPoint(x: 200, y: 120))
+    try f.send(.leftMouseDragged, CGPoint(x: 200, y: 160))
+    try f.send(.leftMouseUp, CGPoint(x: 200, y: 160))
+    try expect(f.system.count == 5 && f.delivered.isEmpty && f.restored.count == 2)
+    // App windows still get routed events and the pointer stays put.
+    f.visible = [f.b]
+    f.existing = [f.b]
+    try f.send(.leftMouseDown, CGPoint(x: 200, y: 200))
+    try f.send(.leftMouseUp, CGPoint(x: 200, y: 200))
+    try expect(f.system.count == 5 && f.delivered.count == 2 && f.restored.count == 2)
+    // Scrolling over system UI is still dropped rather than moving the pointer.
+    f.visible = []
+    try f.scroll(.began, at: menuBar)
+    try expect(f.system.count == 5)
 }

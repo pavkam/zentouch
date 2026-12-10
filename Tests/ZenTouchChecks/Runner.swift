@@ -54,6 +54,11 @@ func expectThrows<E: Error>(_ type: E.Type, _ body: () throws -> Any?) throws {
             ("live EXC3200 contacts and lift", decodesLiveEXC3200Packets),
             ("tap lifecycle", tapDoesNotPressUntilLift),
             ("cancelled drag release", cancelledDragAlwaysReleasesButton),
+            ("late second finger scrolls", lateSecondFingerWithinSettleWindowScrollsInsteadOfDragging),
+            ("settled drag presses at landing", settledSingleFingerDragPressesWhereItLanded),
+            ("flick inside settle window drags", flickInsideSettleWindowStillDrags),
+            ("zero settle delay drags immediately", zeroSettleDelayDragsImmediately),
+            ("early small movement drags", smallEarlyMovementDragsButLateWobbleClicks),
             ("scroll lifecycle", twoFingerScrollHasPhasesAndNoAccidentalClick),
             ("sequential two-finger lift", sequentialTwoFingerLiftRightClicksOnce),
             ("pinch lifecycle", pinchIsOptInAndLatchesUntilLift),
@@ -113,6 +118,7 @@ func expectThrows<E: Error>(_ type: E.Type, _ body: () throws -> Any?) throws {
             ("window pinch capture and event boundaries", windowRoutingLocksPinchAndIgnoresUnexpectedEventTypes),
             ("quick cross-app activation ordering", windowRoutingSerializesQuickTouchesAcrossApplications),
             ("stop discards queued stationary input", windowRoutingCancelsQueuedInputWhenSessionIsReleased),
+            ("stationary system UI taps", stationaryTapsOnSystemUIUseARealClickAndRestoreThePointer),
         ]
         var failures = 0
         for (name, check) in checks {

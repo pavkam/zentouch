@@ -20,7 +20,17 @@ final class AppPreferences {
             }
             options[feature] = defaults.object(forKey: "gesture.\(feature.rawValue)") as? Bool ?? legacy
         }
+        if let delay = defaults.object(forKey: "fingerSettleDelay") as? Double {
+            options = GestureOptions(
+                clicks: options.clicks, scrolling: options.scrolling, pinch: options.pinch,
+                desktops: options.desktops, missionControl: options.missionControl, appExpose: options.appExpose,
+                fingerSettleDelay: delay)
+        }
         return options
+    }
+    var fingerSettleDelay: Double {
+        get { gestureOptions.fingerSettleDelay }
+        set { defaults.set(newValue, forKey: "fingerSettleDelay") }
     }
     func setGesture(_ feature: GestureFeature, enabled: Bool) {
         defaults.set(enabled, forKey: "gesture.\(feature.rawValue)")

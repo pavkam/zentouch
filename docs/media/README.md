@@ -5,14 +5,14 @@ SPDX-License-Identifier: MIT
 
 # ZenTouch screenshots
 
-These are real ZenTouch 0.5.0 windows captured on macOS 27. The three Settings tabs show a connected screen with touch input active; the menu shows the same Active state and granted permissions. They aren't mockups. The images retain the system appearance and the app's actual saved options.
+These are real ZenTouch 0.5.0 windows captured on macOS 27. The three Settings tabs show a connected screen with touch input active; the menu shows the same state and granted permissions. They aren't mockups. The images retain the system appearance and the app's actual saved options.
 
 | Image | Shows |
 | --- | --- |
 | [Touch](settings-touch.png) | Display selection, live surface, stationary pointer and touch indicators |
 | [Gestures](settings-gestures.png) | Six independent switches and animated examples |
 | [App](settings-app.png) | Launch at login and permission checks |
-| [Menu](menu.png) | Active, Settings, permissions, logs, Help and Quit |
+| [Menu](menu.png) | Status line, Touch Input, Settings, Help, About and Quit |
 
 After installing a signed build, quit ZenTouch and reopen it with:
 

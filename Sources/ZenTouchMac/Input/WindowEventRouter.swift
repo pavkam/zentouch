@@ -9,11 +9,18 @@ public struct InputWindow: Equatable {
     public let id: CGWindowID
     public let pid: pid_t
     public let bounds: CGRect
-    public init(id: CGWindowID, pid: pid_t, bounds: CGRect) {
+    /// The WindowServer level. App windows sit at 0; the Dock, menu bar, status
+    /// items and open menus sit at or above `systemLevel`.
+    public let layer: Int
+    public static let systemLevel = Int(CGWindowLevelForKey(.dockWindow))
+    public init(id: CGWindowID, pid: pid_t, bounds: CGRect, layer: Int = 0) {
         self.id = id
         self.pid = pid
         self.bounds = bounds
+        self.layer = layer
     }
+    /// System UI ignores events posted to its process, so it needs a real click.
+    public var isSystemUI: Bool { layer >= Self.systemLevel }
     public var isValid: Bool {
         id != 0 && pid > 0 && bounds.origin.x.isFinite && bounds.origin.y.isFinite
             && bounds.width.isFinite && bounds.height.isFinite && bounds.maxX.isFinite && bounds.maxY.isFinite
@@ -36,12 +43,22 @@ public struct WindowRoutingEnvironment {
     public var makeEvent: (CGEvent, InputWindow) -> CGEvent?
     public var deliver: (CGEvent, pid_t) -> Void
     public var afterActivation: (@escaping () -> Void) -> Void
+    /// Posts a real, pointer-moving event for presses on system UI. The default
+    /// does nothing, so automated checks never send input.
+    public var postSystem: (CGEvent) -> Void
+    public var pointerLocation: () -> CGPoint?
+    public var restorePointer: (CGPoint) -> Void
+    public var afterSystemClick: (@escaping () -> Void) -> Void
     public init(
         windows: @escaping (CGPoint) -> [InputWindow], lookup: @escaping (InputWindow) -> InputWindow?,
         activate: @escaping (InputWindow) -> Bool,
         makeEvent: @escaping (CGEvent, InputWindow) -> CGEvent?,
         deliver: @escaping (CGEvent, pid_t) -> Void,
-        afterActivation: @escaping (@escaping () -> Void) -> Void
+        afterActivation: @escaping (@escaping () -> Void) -> Void,
+        postSystem: @escaping (CGEvent) -> Void = { _ in },
+        pointerLocation: @escaping () -> CGPoint? = { nil },
+        restorePointer: @escaping (CGPoint) -> Void = { _ in },
+        afterSystemClick: @escaping (@escaping () -> Void) -> Void = { $0() }
     ) {
         self.windows = windows
         self.lookup = lookup
@@ -49,10 +66,17 @@ public struct WindowRoutingEnvironment {
         self.makeEvent = makeEvent
         self.deliver = deliver
         self.afterActivation = afterActivation
+        self.postSystem = postSystem
+        self.pointerLocation = pointerLocation
+        self.restorePointer = restorePointer
+        self.afterSystemClick = afterSystemClick
     }
 }
 
-/// Experimental window-directed input. Never falls back to posting at the HID tap.
+/// Experimental window-directed input. App windows get events posted to their
+/// process, leaving the pointer where it is. Presses on the menu bar, menus,
+/// the Dock, status items or the desktop need a real click instead: the
+/// pointer jumps there for the press and returns once it ends.
 public final class WindowEventRouter: PointerEventRouting {
     private let environment: WindowRoutingEnvironment
     private var mouseHeld = false
@@ -65,6 +89,8 @@ public final class WindowEventRouter: PointerEventRouting {
     private var awaitingActivation = false
     private var pending: [(CGEvent, InputWindow)] = []
     private var lastDrop: String?
+    private var systemPress = false
+    private var savedPointer: CGPoint?
 
     public convenience init() {
         let factory = WindowEventFactory()
@@ -75,7 +101,15 @@ public final class WindowEventRouter: PointerEventRouting {
                 activate: WindowDiscovery.activate,
                 makeEvent: factory.make,
                 deliver: { $0.postToPid($1) },
-                afterActivation: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work) }
+                afterActivation: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work) },
+                postSystem: { $0.post(tap: .cghidEventTap) },
+                pointerLocation: { CGEvent(source: nil)?.location },
+                restorePointer: { point in
+                    CGWarpMouseCursorPosition(point)
+                    CGAssociateMouseAndMouseCursorPosition(1)
+                },
+                // Let WindowServer handle the release before the pointer returns.
+                afterSystemClick: { work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work) }
             ))
     }
     public init(environment: WindowRoutingEnvironment) { self.environment = environment }
@@ -83,6 +117,7 @@ public final class WindowEventRouter: PointerEventRouting {
     public func post(_ event: CGEvent) {
         precondition(Thread.isMainThread)
         guard let event = event.copy() else { return }
+        if postSystemPress(event) { return }
         let target: InputWindow?
         switch event.type {
         case .leftMouseDown, .rightMouseDown:
@@ -143,13 +178,49 @@ public final class WindowEventRouter: PointerEventRouting {
         drain()
     }
 
+    /// Handles a press, and its drags and release, that lands on system UI or
+    /// on no window. Returns false for anything this path doesn't own.
+    private func postSystemPress(_ event: CGEvent) -> Bool {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown:
+            guard !mouseHeld else { return false }
+            if let target = hit(event.location, includingSystem: true), !target.isSystemUI { return false }
+            mouseHeld = true
+            systemPress = true
+            lastClickWindow = nil
+            if savedPointer == nil { savedPointer = environment.pointerLocation() }
+        case .leftMouseDragged, .rightMouseDragged:
+            guard systemPress else { return false }
+        case .leftMouseUp, .rightMouseUp:
+            guard systemPress else { return false }
+            mouseHeld = false
+            systemPress = false
+        default:
+            return false
+        }
+        lastDrop = nil
+        environment.postSystem(event)
+        diagnostics.record(
+            "input.system.post", ["type": event.type.rawValue, "x": event.location.x, "y": event.location.y])
+        if event.type == .leftMouseUp || event.type == .rightMouseUp {
+            environment.afterSystemClick { [weak self] in
+                // A new press may already be under way; it restores when it ends.
+                guard let self, !self.systemPress, let point = self.savedPointer else { return }
+                self.savedPointer = nil
+                self.environment.restorePointer(point)
+            }
+        }
+        return true
+    }
+
     private func same(_ a: InputWindow?, _ b: InputWindow?) -> Bool {
         guard let a, let b else { return false }
         return a.id == b.id && a.pid == b.pid
     }
-    private func hit(_ point: CGPoint) -> InputWindow? {
+    private func hit(_ point: CGPoint, includingSystem: Bool = false) -> InputWindow? {
         guard point.x.isFinite && point.y.isFinite else { return nil }
-        return environment.windows(point).first { $0.isValid && $0.bounds.contains(point) }
+        let window = environment.windows(point).first { $0.isValid && $0.bounds.contains(point) }
+        return includingSystem || window?.isSystemUI != true ? window : nil
     }
     private func refreshed(_ window: InputWindow?) -> InputWindow? {
         guard let window, let current = environment.lookup(window), current.isValid,

@@ -49,6 +49,9 @@ public struct GestureEngine {
     private var lastDistance = 0.0
     private var beganAt = 0.0
     private var dragging = false
+    /// A single finger has moved far enough to drag but is still inside the
+    /// settle window, waiting to see whether more fingers arrive.
+    private var pendingDrag = false
     private var pairTap = true
     private var swipe: ThreeFingerSwipe?
     private let width: Double
@@ -93,6 +96,7 @@ public struct GestureEngine {
         mode = .idle
         ids = []
         dragging = false
+        pendingDrag = false
         return actions
     }
 
@@ -117,6 +121,9 @@ public struct GestureEngine {
             if mode == .single {
                 if dragging {
                     actions.append(.up(last))
+                } else if pendingDrag {
+                    // A quick flick that lifted inside the settle window is still a drag.
+                    actions += [.down(start), .drag(last), .up(last)]
                 } else if options.clicks, time - beganAt <= 0.5 {
                     actions.append(.click(last, right: false))
                 } else if options.clicks {
@@ -135,6 +142,7 @@ public struct GestureEngine {
             mode = .idle
             ids = []
             dragging = false
+            pendingDrag = false
             return actions
         }
         if mode == .suppress { return [] }
@@ -172,6 +180,7 @@ public struct GestureEngine {
                 ids.allSatisfy(newIDs.contains)
             {
                 mode = .triple
+                pendingDrag = false
                 ids = newIDs
                 start = centroid(points)
                 last = start
@@ -186,6 +195,7 @@ public struct GestureEngine {
             // Adding a second finger before a drag qualifies for a two-finger gesture.
             if mode == .single, sorted.count == 2, !dragging, newIDs.contains(ids[0]) {
                 mode = .pair
+                pendingDrag = false
                 ids = newIDs
                 beganAt = time
                 pairTap = true
@@ -203,11 +213,23 @@ public struct GestureEngine {
         if mode == .triple {
             actions += swipe?.process(points: points, time: time) ?? []
         } else if mode == .single {
-            if options.clicks, !dragging, start.distance(to: center) >= 8 {
-                dragging = true
-                actions.append(.down(start))
+            // Movement right after touch-down is deliberate, so a smaller
+            // distance counts as a drag inside the settle window; afterwards
+            // taps keep the usual allowance for finger wobble.
+            let settling = time - beganAt < options.fingerSettleDelay
+            let threshold = settling ? Self.earlyDragDistance : Self.dragDistance
+            if options.clicks, !dragging, pendingDrag || start.distance(to: center) >= threshold {
+                if !settling {
+                    dragging = true
+                    pendingDrag = false
+                    actions.append(.down(start))
+                } else {
+                    pendingDrag = true
+                }
             }
-            if options.clicks { actions.append(dragging ? .drag(center) : .move(center)) }
+            // Hold the pointer at the touch point while undecided, so a drag that
+            // commits later still presses where the finger landed.
+            if options.clicks, !pendingDrag { actions.append(dragging ? .drag(center) : .move(center)) }
         } else {
             let distance = points[0].distance(to: points[1])
             if mode == .pair {
@@ -234,6 +256,11 @@ public struct GestureEngine {
         last = center
         return actions
     }
+
+    /// Points a finger must move before it drags, and the smaller distance that
+    /// counts while it is still inside the settle window.
+    static let dragDistance = 8.0
+    static let earlyDragDistance = 3.0
 
     private func initialMovement() -> [InputAction] {
         if mode == .single && !options.clicks { return [] }

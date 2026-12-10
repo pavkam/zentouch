@@ -12,11 +12,18 @@ public struct GestureOptions: Equatable, Sendable {
     public var desktops: Bool
     public var missionControl: Bool
     public var appExpose: Bool
+    /// Seconds a moving single finger waits for more fingers before it commits
+    /// to a drag. Fingers rarely land together; this keeps a slightly late
+    /// second finger from turning an intended scroll or pinch into a drag.
+    public var fingerSettleDelay: Double
+    public static let defaultFingerSettleDelay = 0.05
+    public static let fingerSettleDelayRange = 0.0...0.25
     public var hasThreeFingerGesture: Bool { desktops || missionControl || appExpose }
 
     public init(
         clicks: Bool = true, scrolling: Bool = true, pinch: Bool = true,
-        desktops: Bool = true, missionControl: Bool = true, appExpose: Bool = true
+        desktops: Bool = true, missionControl: Bool = true, appExpose: Bool = true,
+        fingerSettleDelay: Double = GestureOptions.defaultFingerSettleDelay
     ) {
         self.clicks = clicks
         self.scrolling = scrolling
@@ -24,6 +31,11 @@ public struct GestureOptions: Equatable, Sendable {
         self.desktops = desktops
         self.missionControl = missionControl
         self.appExpose = appExpose
+        self.fingerSettleDelay =
+            fingerSettleDelay.isFinite
+            ? min(
+                max(fingerSettleDelay, Self.fingerSettleDelayRange.lowerBound), Self.fingerSettleDelayRange.upperBound)
+            : Self.defaultFingerSettleDelay
     }
 
     public subscript(_ feature: GestureFeature) -> Bool {

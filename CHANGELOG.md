@@ -5,6 +5,16 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
+## Unreleased — Settings and menu polish
+
+- Rebuild Settings as a toolbar preferences window that fits each pane, with grouped rows, SF Symbol permission states and a status header holding the **Touch input** switch. Pane switches animate unless Reduce Motion is on; ⌘1–⌘3, ⌘W, ⌘M and ⌘Q work without a main menu.
+- Draw the live touch preview at the display's aspect ratio, with teal contacts matching the on-screen indicators, a finger count and an empty state that says what to do next.
+- Make whole gesture cards clickable, with hover and pressed states. A stray mouse-up no longer flips a card.
+- Explain why options are locked while input runs, flag **Keep pointer stationary** as experimental, add an **Allow Access…** shortcut while permissions are missing and move logs and Help into a Troubleshooting group.
+- Wait briefly for more fingers before a moving single finger commits to a drag, so a second finger landing a few milliseconds late still scrolls or pinches. **Settings → Touch → Wait for more fingers** sets the window (default 50 ms, or off); a quick flick inside it still drags from where the finger landed. Inside the window, moving 3 pt already counts as a drag; after it, taps keep the usual 8 pt allowance for wobble.
+- In **Keep pointer stationary**, make taps work on the menu bar, open menus, the Dock, status items and the desktop. Those presses use a real click and put the pointer back afterwards, instead of being dropped.
+- Start the menu with a status light and reason, rename **Active** to **Touch Input**, show permission items only while needed, dim the menu bar icon while input is off and put **Open Logs Folder** behind Option.
+
 ## 0.5.0 — gesture controls and pinch zoom
 
 - Enable native two-finger pinch zoom, with phased magnification and safe cancellation in both pointer modes.
