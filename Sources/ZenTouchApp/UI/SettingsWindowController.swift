@@ -83,6 +83,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     private let displays = NSPopUpButton()
     private let stationary = NSSwitch()
     private let indicators = NSSwitch()
+    private let settle = NSPopUpButton()
+    private static let settleChoices: [(title: String, seconds: Double)] = [
+        ("Don’t wait", 0), ("25 ms", 0.025), ("50 ms (default)", 0.05), ("75 ms", 0.075), ("100 ms", 0.1),
+        ("150 ms", 0.15),
+    ]
+    var settleDelaySelection: Double? {
+        Self.settleChoices.indices.contains(settle.indexOfSelectedItem)
+            ? Self.settleChoices[settle.indexOfSelectedItem].seconds : nil
+    }
+    var settleDelayEnabled: Bool { settle.isEnabled }
     private let login = NSSwitch()
     private let loginSettings = NSButton(title: "Open Login Items…", target: nil, action: nil)
     private var loginStatus = LoginItemStatus.disabled
@@ -101,6 +111,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     private var displayRow: SettingsRow?
     private var stationaryRow: SettingsRow?
     private var indicatorsRow: SettingsRow?
+    private var settleRow: SettingsRow?
     private var loginRow = SettingsRow(title: "Launch at login")
     private let header = SettingsSurface()
     private let container = NSView()
@@ -118,6 +129,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     var onPointerChange: ((Bool) -> Void)?
     var onGestureChange: ((GestureFeature, Bool) -> Void)?
     var onIndicatorsChange: ((Bool) -> Void)?
+    var onSettleDelayChange: ((Double) -> Void)?
     var onLogs: (() -> Void)?
     var onHelp: (() -> Void)?
 
@@ -324,13 +336,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
             canvas.heightAnchor.constraint(equalToConstant: 196),
         ])
         let surface = SettingsGroup([displayRow, preview])
+        settle.target = self
+        settle.action = #selector(changeSettle)
+        settle.addItems(withTitles: Self.settleChoices.map(\.title))
+        settle.setAccessibilityLabel("Wait for more fingers")
+        let settleRow = SettingsRow(
+            title: "Wait for more fingers",
+            note: "How long a moving finger waits for others before it starts dragging. "
+                + "Raise it if scrolls or pinches sometimes start as drags.",
+            accessory: settle)
+        self.settleRow = settleRow
         let indicatorsRow = SettingsRow(
             title: "Show touch indicators", note: "Soft rings follow your fingers on the touchscreen.",
             accessory: indicators)
         let stationaryRow = SettingsRow(
             title: "Keep pointer stationary",
             note: "Touches reach the window under your finger while the mouse stays put. "
-                + "Some desktop and menu controls may not respond.",
+                + "Taps on the menu bar, menus and Dock move it briefly, then put it back.",
             badge: "Experimental", accessory: stationary)
         self.displayRow = displayRow
         self.indicatorsRow = indicatorsRow
@@ -338,7 +360,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         lockedNote.isHidden = true
         return panel([
             titled("Touch surface", surface),
-            titled("While touching", SettingsGroup([indicatorsRow, stationaryRow])),
+            titled("While touching", SettingsGroup([settleRow, indicatorsRow, stationaryRow])),
             lockedNote,
         ])
     }
@@ -510,6 +532,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
             ?? GestureOptions(
                 pinch: experimentalPinch, desktops: threeFingerSwipes, missionControl: threeFingerSwipes,
                 appExpose: threeFingerSwipes)
+        // Pick the closest choice, so a hand-edited default still shows sensibly.
+        let closest = Self.settleChoices.indices.min {
+            abs(Self.settleChoices[$0].seconds - options.fingerSettleDelay)
+                < abs(Self.settleChoices[$1].seconds - options.fingerSettleDelay)
+        }
+        if let closest { settle.selectItem(at: closest) }
+        settle.isEnabled = hardwareAvailable && !suspended
+        settleRow?.setAvailable(settle.isEnabled)
         for (feature, card) in cards {
             card.update(enabled: options[feature], available: hardwareAvailable && !suspended)
         }
@@ -593,6 +623,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         onSelectDisplay?(targets.indices.contains(index) ? targets[index] : nil)
     }
     @objc private func changePointer() { onPointerChange?(stationary.state == .on) }
+    @objc private func changeSettle() {
+        if let seconds = settleDelaySelection { onSettleDelayChange?(seconds) }
+    }
     @objc private func changeIndicators() { onIndicatorsChange?(indicators.state == .on) }
     @objc private func showLogs() { onLogs?() }
     @objc private func showHelp() { onHelp?() }

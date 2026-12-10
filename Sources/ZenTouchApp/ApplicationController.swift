@@ -186,6 +186,13 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
                 diagnostics.record("app.gesture.changed", ["gesture": feature.rawValue, "enabled": enabled])
                 self.updatePresentation()
             }
+            view.onSettleDelayChange = { [weak self] seconds in
+                guard let self else { return }
+                self.preferences.fingerSettleDelay = seconds
+                self.session.updateGestureOptions(self.preferences.gestureOptions)
+                diagnostics.record("app.fingerSettleDelay.changed", ["milliseconds": Int((seconds * 1000).rounded())])
+                self.updatePresentation()
+            }
             view.onIndicatorsChange = { [weak self] enabled in
                 guard let self else { return }
                 self.preferences.showTouchIndicators = enabled
@@ -567,6 +574,11 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
                 preferenceChecks["individualChoicesPersist"] =
                     reopened.missionControl && !reopened.desktops && !reopened.appExpose && !reopened.pinch
                     && !reopened.clicks && reopened.scrolling
+                preferenceChecks["settleDelayDefaultsTo50ms"] =
+                    AppPreferences(defaults: defaults).fingerSettleDelay == GestureOptions.defaultFingerSettleDelay
+                stored.fingerSettleDelay = 0.1
+                preferenceChecks["settleDelayPersists"] =
+                    AppPreferences(defaults: defaults).gestureOptions.fingerSettleDelay == 0.1
                 defaults.removePersistentDomain(forName: suite)
             }
             var hardwareChecks: [String: Bool] = [:]

@@ -10,7 +10,8 @@ enum WindowDiscovery {
             let dictionary = info[kCGWindowBounds as String] as? [String: Any],
             let bounds = CGRect(dictionaryRepresentation: dictionary as CFDictionary)
         else { return nil }
-        let window = InputWindow(id: id, pid: pid, bounds: bounds)
+        let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+        let window = InputWindow(id: id, pid: pid, bounds: bounds, layer: layer)
         return window.isValid ? window : nil
     }
     static func visible(at point: CGPoint) -> [InputWindow] {

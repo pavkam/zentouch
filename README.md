@@ -84,13 +84,15 @@ For three-finger swipes, place three fingers on the screen, move them together, 
 
 Pinch sends native magnification events. It works with both pointer modes, but the receiving app must support pinch zoom. If nothing happens, check that **Pinch to zoom** is on and try Preview or another zoomable view. Moving both fingers together scrolls; moving them apart or together zooms.
 
+Fingers rarely land at exactly the same moment. A moving finger waits 50 ms for others before it starts dragging, so a slightly late second finger still scrolls or pinches. Moving even 3 pt during that wait counts as a drag, while later wobble under 8 pt still clicks. Change the wait in **Settings → Touch → Wait for more fingers**, or turn it off.
+
 The previews animate only while the Gestures section is visible. macOS **Reduce Motion** shows still illustrations.
 
 ## Keep the mouse pointer where it is
 
 Stop touch input, enable **Keep pointer stationary** in **Settings → Touch**, then start again. Taps, dragging and scrolling go to the window under your finger while your mouse pointer stays where you left it. Your choice is saved and used after reconnects.
 
-This mode is still experimental. Native AppKit controls have passed a separate-process test, and tapping and scrolling have been confirmed in live use on macOS 27. Compatibility still varies by app and control. Desktop, menu bar and some menu controls may not respond. If a window closes during a drag, ZenTouch drops the remaining events rather than sending them to another app. It never switches back to moving the pointer on its own. Turn the option off to restore normal pointer behavior.
+This mode is still experimental. Native AppKit controls have passed a separate-process test, and tapping and scrolling have been confirmed in live use on macOS 27. Compatibility still varies by app and control. The menu bar, open menus, the Dock, status items and the desktop ignore events sent to a window, so presses there use a real click: the pointer jumps to your finger for the press and returns to where it was once you lift. Scrolling there is ignored. If an app window closes during a drag, ZenTouch drops the remaining events rather than sending them to another app. Turn the option off to restore normal pointer behavior.
 
 ## Everyday use
 
