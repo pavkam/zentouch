@@ -27,7 +27,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var targets: [ScreenTarget] = []
     private var controllerAvailable = false
-    private var message = "Use the menu bar to enable touch input."
+    private var message = "Turn on touch input to tap, scroll and swipe on your ZenScreen."
     private var lastPermissions: PermissionState?
     private var latestFrame = TouchFrame(scanTime: 0, touches: [])
     private var latestFrameAt = 0.0
@@ -157,6 +157,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
             view.onInputSettings = { [weak self] in self?.openPrivacy(input: true) }
             view.onAccessibilitySettings = { [weak self] in self?.openPrivacy(input: false) }
             view.onLogs = { [weak self] in self?.showLogs() }
+            view.onHelp = { [weak self] in self?.showHelp() }
             view.onLoginChange = { [weak self] enabled in
                 guard let self else { return }
                 self.loginItemError = nil
@@ -218,7 +219,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
             }
             setMessage(
                 kind == .input
-                    ? "Touch input is active. Tap or drag with one finger; scroll with two; swipe with three."
+                    ? "Tap or drag with one finger, scroll with two and swipe with three."
                     : "Testing finger contacts. This test sends no clicks or scrolling.")
         } catch {
             setMessage(error.localizedDescription)
@@ -234,7 +235,7 @@ final class ApplicationController: NSObject, NSApplicationDelegate {
         recovery.request(false)
         let wasRunning = session.state.isRunning
         session.stop()
-        if !wasRunning { setMessage("Touch input stopped. Automatic resuming is disabled.") }
+        if !wasRunning { setMessage("Touch input stays off until you turn it on again.") }
         updatePresentation()
     }
 

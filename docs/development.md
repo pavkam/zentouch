@@ -81,7 +81,7 @@ Logs live at **~/Library/Logs/ZenTouch/events.jsonl**. The current file and two 
 
 The log records permission changes, controller enumeration/open/mode operations, every received controller report, decoded contacts, translated actions, posting attempts, heartbeat totals and cleanup. Each entry identifies its process and session. It does not monitor other input devices.
 
-A file lock coordinates GUI/CLI writers during rotation, while a thread lock protects each logger. Normal quit flushes writes. **Open Logs Folder** is available in the menu and Settings.
+A file lock coordinates GUI/CLI writers during rotation, while a thread lock protects each logger. Normal quit flushes writes. **Open Logs Folder** is in Settings → App and behind Option in the menu.
 
 ## Source layout and verification
 
@@ -174,7 +174,7 @@ See [the platform investigation](feasibility.md) and [the quality pass](quality-
 
 ## Stationary-pointer routing
 
-The GUI's saved **Keep pointer stationary (experimental)** checkbox selects `WindowEventRouter` when a session starts; normal input and the CLI bridge keep the HID-tap poster. Uncheck Active before changing the option. The same factory is used by automatic reconnects.
+The GUI's saved **Keep pointer stationary (experimental)** checkbox selects `WindowEventRouter` when a session starts; normal input and the CLI bridge keep the HID-tap poster. Turn off touch input before changing the option. The same factory is used by automatic reconnects.
 
 The router reads WindowServer IDs, owner PIDs and bounds in front-to-back order, without taking screenshots or reading window titles. It excludes ZenTouch's mouse-transparent overlay windows. Accessibility hit testing resolves interactive windows beneath utility overlays that WindowServer still reports; regular-app windows provide a fallback when no AX hit is available. A button press activates the touched application and raises a matching window through Accessibility; queued events wait briefly for activation and revalidate the owner before delivery. Drags and phased scrolling stay attached to their original window. Window disappearance and ID reuse discard events; this backend never falls back to a global pointer post.
 
@@ -188,7 +188,7 @@ Logs add `app.pointerMode.changed`, `input.window.post` and transition-limited `
 
 `MagnificationEvents` isolates the undocumented CG-to-AppKit magnify fields. Only changed phases carry finite, bounded deltas; begin/end/cancel carry zero. The engine uses finger distance ratios and includes threshold travel in the first delta. Scroll and pinch lock once recognized, and remaining contacts cannot turn into clicks. The stationary router captures the original pinch window, maintains its local coordinates and refuses closed or reused targets.
 
-Settings separates Touch, Gestures and App controls in a fixed 760 × 770-point window with an Active checkbox. All six cards fit without a scroll view. Gesture cards draw local demonstrations only; their timer runs while the Gestures section is visible and unoccluded, stops on close, and respects Reduce Motion. The signed smoke check verifies every tab at the fixed size, independent switch states, animation lifecycle, preference migration, permission states and disconnected controls. Its PNGs render only ZenTouch's own view hierarchy.
+Settings is a toolbar-style preferences window with Touch, Gestures and App panes. Each pane uses grouped rows from `SettingsComponents.swift`, and the window fits the visible pane's height (animated unless Reduce Motion is on) while keeping a fixed width. Hidden panes carry no bottom constraint, so they can't stretch the window. A status header with the **Touch input** switch sits above every pane. Because the app has no main menu, the window handles ⌘W, ⌘M, ⌘Q and ⌘1–⌘3 itself. Gesture cards toggle only on a press that starts and ends on the card. All six cards fit without a scroll view. Gesture cards draw local demonstrations only; their timer runs while the Gestures section is visible and unoccluded, stops on close, and respects Reduce Motion. The signed smoke check verifies every pane for ambiguous or clipped layout, a non-resizable window, independent switch states, animation lifecycle, preference migration, permission states and disconnected controls. Its PNGs render only ZenTouch's own view hierarchy.
 
 A local separate-process diagnostic passed production engine → EventSink → WindowEventRouter delivery into native `NSScrollView` magnification, `NSMagnificationGestureRecognizer` and responder handlers with no pointer movement. This verifies event delivery on the tested OS, not every application's pinch support or physical controller use.
 

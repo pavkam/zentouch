@@ -5,6 +5,14 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
+## Unreleased — Settings and menu polish
+
+- Rebuild Settings as a toolbar preferences window that fits each pane, with grouped rows, SF Symbol permission states and a status header holding the **Touch input** switch. Pane switches animate unless Reduce Motion is on; ⌘1–⌘3, ⌘W, ⌘M and ⌘Q work without a main menu.
+- Draw the live touch preview at the display's aspect ratio, with teal contacts matching the on-screen indicators, a finger count and an empty state that says what to do next.
+- Make whole gesture cards clickable, with hover and pressed states. A stray mouse-up no longer flips a card.
+- Explain why options are locked while input runs, flag **Keep pointer stationary** as experimental, add an **Allow Access…** shortcut while permissions are missing and move logs and Help into a Troubleshooting group.
+- Start the menu with a status light and reason, rename **Active** to **Touch Input**, show permission items only while needed, dim the menu bar icon while input is off and put **Open Logs Folder** behind Option.
+
 ## 0.5.0 — gesture controls and pinch zoom
 
 - Enable native two-finger pinch zoom, with phased magnification and safe cancellation in both pointer modes.

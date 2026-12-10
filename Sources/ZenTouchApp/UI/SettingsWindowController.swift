@@ -5,40 +5,106 @@ import AppKit
 import ZenTouchCore
 import ZenTouchMac
 
-final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+/// The app runs as a menu bar accessory without a main menu, so the window
+/// answers the standard window shortcuts itself.
+private final class SettingsWindow: NSWindow {
+    var onSelectPane: ((Int) -> Void)?
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags == .command, let key = event.charactersIgnoringModifiers?.lowercased() else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch key {
+        case "w":
+            performClose(nil)
+            return true
+        case "m":
+            performMiniaturize(nil)
+            return true
+        case "q":
+            NSApp.terminate(nil)
+            return true
+        case "1", "2", "3":
+            onSelectPane?(Int(key)! - 1)
+            return true
+        default:
+            return super.performKeyEquivalent(with: event)
+        }
+    }
+}
+
+private enum SettingsPane: Int, CaseIterable {
+    case touch, gestures, app
+
+    var title: String {
+        switch self {
+        case .touch: return "Touch"
+        case .gestures: return "Gestures"
+        case .app: return "App"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .touch: return "hand.point.up.left"
+        case .gestures: return "hand.draw"
+        case .app: return "gearshape"
+        }
+    }
+    var identifier: NSToolbarItem.Identifier { .init("org.pavkam.zentouch.pane.\(title.lowercased())") }
+}
+
+final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
     var loginOptionAvailable: Bool { login.isEnabled }
-    var loginOptionState: NSControl.StateValue { login.state }
+    var loginOptionState: NSControl.StateValue {
+        switch loginStatus {
+        case .enabled: return .on
+        case .requiresApproval: return .mixed
+        case .disabled, .unavailable: return .off
+        }
+    }
     var loginApprovalVisible: Bool { !loginSettings.isHidden }
-    var loginNoteText: String { loginNote.stringValue }
+    var loginNoteText: String { loginRow.note?.stringValue ?? "" }
     var canStop: Bool { toggle.state == .on && toggle.isEnabled }
     var canStart: Bool { toggle.state == .off && toggle.isEnabled }
     var displaySelectionEnabled: Bool { displays.isEnabled }
     var gestureOptionsEnabled: Bool { cards.values.allSatisfy { $0.toggle.isEnabled } }
     var pointerOptionEnabled: Bool { stationary.isEnabled }
     var touchIndicatorsEnabled: Bool { indicators.isEnabled }
-    var selectedTab: Int { sections.selectedSegment }
-    var animationIsActive: Bool {
-        animationTimer != nil
-    }
-    private let login = NSButton(checkboxWithTitle: "Launch at login", target: nil, action: nil)
-    private let loginSettings = NSButton(title: "Open Login Items", target: nil, action: nil)
-    private let loginNote = NSTextField(wrappingLabelWithString: "Starts in the menu bar when you sign in.")
-    private var loginStatus = LoginItemStatus.disabled
-    private let inputLabel = NSTextField(labelWithString: "")
-    private let accessibilityLabel = NSTextField(labelWithString: "")
-    private let inputButton = NSButton(title: "Allow Input Monitoring", target: nil, action: nil)
-    private let accessibilityButton = NSButton(title: "Allow Accessibility", target: nil, action: nil)
+    var selectedTab: Int { pane.rawValue }
+    var animationIsActive: Bool { animationTimer != nil }
+
+    private var pane = SettingsPane.touch
+    private let toggle = NSSwitch()
+    private let headline = SettingsStyle.label("Touch input is off", size: 14, weight: .semibold, wraps: false)
+    private let detail = SettingsStyle.caption("Ready.")
+    private let dot = StatusDot()
+    private var needsAccess = false
+    private let setUp = NSButton(title: "Allow Access…", target: nil, action: nil)
     private let displays = NSPopUpButton()
-    private let stationary = NSButton(checkboxWithTitle: "Keep pointer stationary", target: nil, action: nil)
-    private let indicators = NSButton(checkboxWithTitle: "Show touch indicators", target: nil, action: nil)
-    private let toggle = NSButton(checkboxWithTitle: "Active", target: nil, action: nil)
+    private let stationary = NSSwitch()
+    private let indicators = NSSwitch()
+    private let login = NSSwitch()
+    private let loginSettings = NSButton(title: "Open Login Items…", target: nil, action: nil)
+    private var loginStatus = LoginItemStatus.disabled
+    private var loginLeadingToSwitch: NSLayoutConstraint?
+    private var loginLeadingToButton: NSLayoutConstraint?
+    private let inputPermission = PermissionRow(
+        title: "Input Monitoring", note: "Reads finger contacts from your touchscreen.")
+    private let accessibilityPermission = PermissionRow(
+        title: "Accessibility", note: "Sends clicks, scrolling and gestures to your Mac.")
+    private let permissionNote = SettingsStyle.caption(
+        "If macOS asks you to, quit and reopen ZenTouch after allowing access.")
     private let logs = NSButton(title: "Open Logs Folder", target: nil, action: nil)
-    private let status = NSTextField(wrappingLabelWithString: "Ready.")
+    private let help = NSButton(title: "Open Help", target: nil, action: nil)
     private let canvas = TouchCanvas()
-    private let tabs = NSView()
+    private let lockedNote = SettingsStyle.caption("Turn off touch input to change the display or pointer mode.")
+    private var displayRow: SettingsRow?
+    private var stationaryRow: SettingsRow?
+    private var indicatorsRow: SettingsRow?
+    private var loginRow = SettingsRow(title: "Launch at login")
+    private let header = SettingsSurface()
+    private let container = NSView()
     private var panels: [NSView] = []
-    private let sections = NSSegmentedControl(
-        labels: ["Touch", "Gestures", "App"], trackingMode: .selectOne, target: nil, action: nil)
     private var cards: [GestureFeature: GestureCard] = [:]
     private var animationTimer: Timer?
     private var motionObserver: NSObjectProtocol?
@@ -53,21 +119,28 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var onGestureChange: ((GestureFeature, Bool) -> Void)?
     var onIndicatorsChange: ((Bool) -> Void)?
     var onLogs: (() -> Void)?
+    var onHelp: (() -> Void)?
 
     init() {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 770),
+        let width = SettingsStyle.contentWidth + SettingsStyle.margin * 2
+        let window = SettingsWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 560),
             styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "ZenTouch Settings"
         window.isReleasedWhenClosed = false
-        window.setFrameAutosaveName("ZenTouchSettingsWindowV3")
-        window.setContentSize(NSSize(width: 760, height: 770))
+        window.toolbarStyle = .preference
+        window.titlebarSeparatorStyle = .automatic
         super.init(window: window)
         window.delegate = self
+        window.onSelectPane = { [weak self] index in self?.selectTab(index) }
+        let toolbar = NSToolbar(identifier: "org.pavkam.zentouch.settings")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
         buildContent(in: window)
-        window.minSize = window.frame.size
-        window.maxSize = window.frame.size
+        show(.touch, animate: false)
         window.center()
+        window.setFrameAutosaveName("ZenTouchSettingsWindowV4")
         motionObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.updateAnimationTimer() }
@@ -78,10 +151,44 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         animationTimer?.invalidate()
         if let motionObserver { NSWorkspace.shared.notificationCenter.removeObserver(motionObserver) }
     }
+
+    // MARK: Toolbar
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsPane.allCases.map(\.identifier)
+    }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+    func toolbar(
+        _ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        guard let pane = SettingsPane.allCases.first(where: { $0.identifier == itemIdentifier }) else { return nil }
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        item.label = pane.title
+        item.paletteLabel = pane.title
+        item.toolTip = "\(pane.title) settings (⌘\(pane.rawValue + 1))"
+        item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.title)
+        item.target = self
+        item.action = #selector(selectToolbarItem(_:))
+        return item
+    }
+    @objc private func selectToolbarItem(_ sender: NSToolbarItem) {
+        if let pane = SettingsPane.allCases.first(where: { $0.identifier == sender.itemIdentifier }) {
+            show(pane, animate: true)
+        }
+    }
+
+    // MARK: Animation
+
     private func updateAnimationTimer() {
         let animate =
             window?.isVisible == true && window?.occlusionState.contains(.visible) == true
-            && selectedTab == 1 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            && pane == .gestures && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         guard animate else {
             animationTimer?.invalidate()
             animationTimer = nil
@@ -89,7 +196,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         guard animationTimer == nil else { return }
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.setAnimationProgress(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 3) / 3)
         }
@@ -102,132 +209,145 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         animationTimer = nil
     }
 
-    private func text(_ value: String, size: CGFloat = 12, weight: NSFont.Weight = .regular, secondary: Bool = false)
-        -> NSTextField
-    {
-        let label = NSTextField(wrappingLabelWithString: value)
-        label.font = .systemFont(ofSize: size, weight: weight)
-        label.textColor = secondary ? .secondaryLabelColor : .labelColor
-        label.setContentHuggingPriority(.required, for: .vertical)
-        label.setContentCompressionResistancePriority(.required, for: .vertical)
-        return label
-    }
-    private func stack(_ views: [NSView], spacing: CGFloat = 12) -> NSStackView {
-        let view = NSStackView(views: views)
-        view.orientation = .vertical
-        view.alignment = .leading
-        view.spacing = spacing
-        for child in views { child.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true }
-        return view
-    }
+    // MARK: Layout
+
     private func buildContent(in window: NSWindow) {
         guard let root = window.contentView else { return }
-        let title = text(AppIdentity.name, size: 23, weight: .semibold)
-        let subtitle = text("Your screen. Your gestures.", secondary: true)
-        let heading = stack([title, subtitle], spacing: 3)
-        title.heightAnchor.constraint(equalToConstant: 27).isActive = true
-        subtitle.heightAnchor.constraint(equalToConstant: 16).isActive = true
-        heading.heightAnchor.constraint(equalToConstant: 46).isActive = true
-        let image = NSImageView()
-        image.image = Bundle.main.url(forResource: "ZenTouch", withExtension: "icns").flatMap(NSImage.init(contentsOf:))
-        image.widthAnchor.constraint(equalToConstant: 42).isActive = true
-        image.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        spacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        heading.widthAnchor.constraint(equalToConstant: 220).isActive = true
-        heading.setContentHuggingPriority(.required, for: .vertical)
-        toggle.target = self
-        toggle.action = #selector(toggleInput)
-        toggle.controlSize = .large
-        toggle.font = .systemFont(ofSize: 13, weight: .semibold)
-        toggle.contentTintColor = .controlAccentColor
-        let header = NSStackView(views: [image, heading, spacer, toggle])
-        header.spacing = 12
-        header.alignment = .centerY
-        header.heightAnchor.constraint(equalToConstant: 46).isActive = true
-        sections.target = self
-        sections.action = #selector(changeSection)
-        sections.selectedSegment = 0
-        sections.segmentStyle = .rounded
-        sections.setAccessibilityLabel("Settings section")
-        sections.segmentDistribution = .fillEqually
+        buildHeader()
         panels = [touchPanel(), gesturePanel(), appPanel()]
-        for (index, panel) in panels.enumerated() {
+        for panel in panels {
             panel.translatesAutoresizingMaskIntoConstraints = false
-            tabs.addSubview(panel)
+            container.addSubview(panel)
             NSLayoutConstraint.activate([
-                panel.leadingAnchor.constraint(equalTo: tabs.leadingAnchor),
-                panel.trailingAnchor.constraint(equalTo: tabs.trailingAnchor),
-                panel.topAnchor.constraint(equalTo: tabs.topAnchor),
-                panel.bottomAnchor.constraint(equalTo: tabs.bottomAnchor),
+                panel.topAnchor.constraint(equalTo: container.topAnchor),
+                panel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                panel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             ])
-            panel.isHidden = index != 0
+            // No bottom constraint: a hidden pane must never stretch the
+            // window. show(_:animate:) sizes the window to the visible pane.
         }
-        status.font = .systemFont(ofSize: 11)
-        status.textColor = .secondaryLabelColor
-        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        logs.target = self
-        logs.action = #selector(showLogs)
-        logs.controlSize = .small
-        logs.setContentHuggingPriority(.required, for: .horizontal)
-        let footer = NSStackView(views: [status, logs])
-        footer.spacing = 16
-        footer.alignment = .bottom
-        footer.setContentHuggingPriority(.required, for: .vertical)
-        status.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        logs.trailingAnchor.constraint(equalTo: footer.trailingAnchor).isActive = true
-        for view in [header, sections, tabs, footer] {
+        for view in [header, container] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
             NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
-                view.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+                view.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: SettingsStyle.margin),
+                view.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -SettingsStyle.margin),
             ])
         }
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
-            sections.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 16),
-            sections.heightAnchor.constraint(equalToConstant: 28),
-            tabs.topAnchor.constraint(equalTo: sections.bottomAnchor, constant: 20),
-            tabs.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -16),
-            footer.heightAnchor.constraint(equalToConstant: 28),
-            footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
+            header.topAnchor.constraint(equalTo: root.topAnchor, constant: SettingsStyle.margin),
+            container.topAnchor.constraint(equalTo: header.bottomAnchor, constant: SettingsStyle.groupSpacing),
+            container.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -SettingsStyle.margin),
         ])
+    }
+
+    private func buildHeader() {
+        let icon = NSImageView()
+        icon.image =
+            Bundle.main.url(forResource: "ZenTouch", withExtension: "icns").flatMap(NSImage.init(contentsOf:))
+            ?? NSImage(systemSymbolName: "hand.tap", accessibilityDescription: nil)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.setAccessibilityElement(false)
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 40), icon.heightAnchor.constraint(equalToConstant: 40),
+        ])
+        detail.maximumNumberOfLines = 2
+        detail.lineBreakMode = .byTruncatingTail
+        let statusLine = NSStackView(views: [dot, detail])
+        statusLine.distribution = .fill
+        statusLine.spacing = 5
+        statusLine.alignment = .centerY
+        let text = SettingsStyle.vertical([headline, statusLine], spacing: 2)
+        text.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        toggle.target = self
+        toggle.action = #selector(toggleInput)
+        toggle.setAccessibilityLabel("Touch input")
+        setUp.target = self
+        setUp.action = #selector(showPermissions)
+        setUp.controlSize = .small
+        setUp.isHidden = true
+        setUp.setContentHuggingPriority(.required, for: .horizontal)
+        setUp.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = NSStackView(views: [icon, text, setUp, toggle])
+        row.spacing = 12
+        row.alignment = .centerY
+        row.distribution = .fill
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        toggle.setContentHuggingPriority(.required, for: .horizontal)
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: header.topAnchor, constant: 12),
+            row.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -12),
+            row.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
+            header.heightAnchor.constraint(equalToConstant: 68),
+        ])
+        header.setAccessibilityElement(true)
+        header.setAccessibilityRole(.group)
+        header.setAccessibilityLabel("Touch input status")
+    }
+
+    private func panel(_ views: [NSView]) -> NSView {
+        SettingsStyle.vertical(views, spacing: SettingsStyle.groupSpacing)
+    }
+
+    private func titled(_ title: String, _ content: NSView, spacing: CGFloat = 8) -> NSView {
+        SettingsStyle.vertical([SettingsStyle.sectionTitle(title), content], spacing: spacing)
     }
 
     private func touchPanel() -> NSView {
         displays.target = self
         displays.action = #selector(selectDisplay)
         displays.setAccessibilityLabel("Display receiving ZenScreen touch input")
+        displays.widthAnchor.constraint(equalToConstant: 230).isActive = true
         stationary.target = self
         stationary.action = #selector(changePointer)
+        stationary.setAccessibilityLabel("Keep pointer stationary")
         indicators.target = self
         indicators.action = #selector(changeIndicators)
-        let filler = NSView()
-        let panel = stack([
-            text("Touch surface", size: 16, weight: .semibold),
-            text("Choose the display that should receive your touches.", secondary: true),
-            displays, canvas,
-            stationary,
-            text(
-                "Send touches to the window under your finger while the mouse stays put. Some desktop and menu controls may not respond.",
-                size: 11, secondary: true),
-            indicators,
-            text(
-                "Soft rings follow your fingers on the screen. Closing Settings keeps touch input running.", size: 11,
-                secondary: true), filler,
+        indicators.setAccessibilityLabel("Show touch indicators")
+        let displayRow = SettingsRow(
+            title: "Display", note: "The screen that receives your touches.", accessory: displays)
+        let preview = SettingsSurface()
+        preview.fill = .clear
+        preview.stroke = .clear
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        preview.addSubview(canvas)
+        NSLayoutConstraint.activate([
+            canvas.topAnchor.constraint(equalTo: preview.topAnchor, constant: 2),
+            canvas.bottomAnchor.constraint(equalTo: preview.bottomAnchor, constant: -12),
+            canvas.leadingAnchor.constraint(equalTo: preview.leadingAnchor, constant: 14),
+            canvas.trailingAnchor.constraint(equalTo: preview.trailingAnchor, constant: -14),
+            canvas.heightAnchor.constraint(equalToConstant: 196),
         ])
-        filler.heightAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
-        canvas.setContentHuggingPriority(.defaultLow, for: .vertical)
-        canvas.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        canvas.heightAnchor.constraint(equalToConstant: 200).isActive = true
-        return panel
+        let surface = SettingsGroup([displayRow, preview])
+        let indicatorsRow = SettingsRow(
+            title: "Show touch indicators", note: "Soft rings follow your fingers on the touchscreen.",
+            accessory: indicators)
+        let stationaryRow = SettingsRow(
+            title: "Keep pointer stationary",
+            note: "Touches reach the window under your finger while the mouse stays put. "
+                + "Some desktop and menu controls may not respond.",
+            badge: "Experimental", accessory: stationary)
+        self.displayRow = displayRow
+        self.indicatorsRow = indicatorsRow
+        self.stationaryRow = stationaryRow
+        lockedNote.isHidden = true
+        return panel([
+            titled("Touch surface", surface),
+            titled("While touching", SettingsGroup([indicatorsRow, stationaryRow])),
+            lockedNote,
+        ])
     }
+
     private func gesturePanel() -> NSView {
         var rows: [NSView] = [
-            text("Make touch your own", size: 16, weight: .semibold),
-            text("Choose what each gesture does. Changes take effect after you lift your fingers.", secondary: true),
+            SettingsStyle.label(
+                "Choose what your fingers do. Click a card or its switch; changes apply the next time you touch the screen.",
+                size: 12, color: .secondaryLabelColor)
         ]
         let features = GestureFeature.allCases
         for index in stride(from: 0, to: features.count, by: 2) {
@@ -242,58 +362,106 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             row.spacing = 12
             rows.append(row)
         }
-        rows.append(NSView())
-        return stack(rows)
+        return SettingsStyle.vertical(rows, spacing: 12)
     }
-    private func permissionRow(_ label: NSTextField, _ button: NSButton) -> NSStackView {
-        label.font = .systemFont(ofSize: 12)
-        let spacer = NSView()
-        spacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let row = NSStackView(views: [label, spacer, button])
-        row.spacing = 12
-        return row
-    }
+
     private func appPanel() -> NSView {
         login.target = self
         login.action = #selector(changeLogin)
-        login.allowsMixedState = true
+        login.setAccessibilityLabel("Launch at login")
         loginSettings.target = self
         loginSettings.action = #selector(openLoginSettings)
+        loginSettings.controlSize = .small
         loginSettings.isHidden = true
-        loginNote.font = .systemFont(ofSize: 11)
-        loginNote.textColor = .secondaryLabelColor
-        inputButton.target = self
-        inputButton.action = #selector(allowInput)
-        accessibilityButton.target = self
-        accessibilityButton.action = #selector(allowAccessibility)
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .vertical)
-        let panel = stack(
-            [
-                text("At home in the menu bar", size: 16, weight: .semibold),
-                NSStackView(views: [login, loginSettings]), loginNote,
-                text("Permissions", size: 14, weight: .semibold),
-                text("Allow ZenTouch to read your touchscreen and send input to your Mac.", secondary: true),
-                permissionRow(inputLabel, inputButton), permissionRow(accessibilityLabel, accessibilityButton),
-                text(
-                    "Uncheck Active to pause touch input. Quit restores the controller and closes ZenTouch.", size: 11,
-                    secondary: true),
-                spacer,
-            ], spacing: 16)
-        return panel
+        // Plain constraints keep the approval button snug beside the switch
+        // and let the container hug just the switch while it's hidden.
+        let loginControls = NSView()
+        for control in [loginSettings, login] {
+            control.translatesAutoresizingMaskIntoConstraints = false
+            loginControls.addSubview(control)
+            NSLayoutConstraint.activate([
+                control.centerYAnchor.constraint(equalTo: loginControls.centerYAnchor),
+                control.topAnchor.constraint(greaterThanOrEqualTo: loginControls.topAnchor),
+            ])
+        }
+        let snug = loginControls.heightAnchor.constraint(equalToConstant: 0)
+        snug.priority = .defaultLow
+        NSLayoutConstraint.activate([
+            snug,
+            login.trailingAnchor.constraint(equalTo: loginControls.trailingAnchor),
+            loginSettings.trailingAnchor.constraint(equalTo: login.leadingAnchor, constant: -10),
+        ])
+        loginLeadingToSwitch = login.leadingAnchor.constraint(equalTo: loginControls.leadingAnchor)
+        loginLeadingToButton = loginSettings.leadingAnchor.constraint(equalTo: loginControls.leadingAnchor)
+        loginLeadingToSwitch?.isActive = true
+        loginRow = SettingsRow(
+            title: "Launch at login", note: "Starts in the menu bar when you sign in.", accessory: loginControls)
+        inputPermission.button.target = self
+        inputPermission.button.action = #selector(allowInput)
+        accessibilityPermission.button.target = self
+        accessibilityPermission.button.action = #selector(allowAccessibility)
+        for button in [logs, help] {
+            button.target = self
+            button.controlSize = .small
+        }
+        logs.action = #selector(showLogs)
+        help.action = #selector(showHelp)
+        let logsRow = SettingsRow(
+            title: "Diagnostic logs",
+            note: "Include touch positions and actions. Review them before sharing.", accessory: logs)
+        let helpRow = SettingsRow(title: "ZenTouch Help", note: "Setup, gestures and troubleshooting.", accessory: help)
+        let version = SettingsStyle.caption(
+            "ZenTouch \(AppIdentity.version). Quitting from the menu bar restores the touch controller and stops input."
+        )
+        return panel([
+            titled("General", SettingsGroup([loginRow])),
+            SettingsStyle.vertical(
+                [
+                    SettingsStyle.sectionTitle("Permissions"),
+                    SettingsGroup([inputPermission.row, accessibilityPermission.row]), permissionNote,
+                ], spacing: 8),
+            titled("Troubleshooting", SettingsGroup([logsRow, helpRow])),
+            version,
+        ])
     }
+
+    /// Fits the window to the pane, keeping its top edge where it is.
+    private func show(_ pane: SettingsPane, animate: Bool) {
+        self.pane = pane
+        guard let window, let root = window.contentView else { return }
+        for (offset, panel) in panels.enumerated() { panel.isHidden = offset != pane.rawValue }
+        window.toolbar?.selectedItemIdentifier = pane.identifier
+        setUp.isHidden = !needsAccess || pane == .app
+        window.title = pane.title
+        root.layoutSubtreeIfNeeded()
+        root.layoutSubtreeIfNeeded()
+        let panelHeight = panels[pane.rawValue].frame.height
+        let contentHeight = SettingsStyle.margin * 2 + 68 + SettingsStyle.groupSpacing + ceil(panelHeight)
+        let width = SettingsStyle.contentWidth + SettingsStyle.margin * 2
+        var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: contentHeight))
+        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        window.minSize = frame.size
+        window.maxSize = frame.size
+        if frame != window.frame {
+            let animated = animate && window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            window.setFrame(frame, display: true, animate: animated)
+        }
+        updateAnimationTimer()
+    }
+
+    // MARK: Public interface
+
     func present() {
+        // The autosaved frame keeps its position, but its height may be from another pane.
+        show(pane, animate: false)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         updateAnimationTimer()
     }
     func selectTab(_ index: Int) {
-        guard (0..<3).contains(index) else { return }
-        sections.selectedSegment = index
-        for (offset, panel) in panels.enumerated() { panel.isHidden = offset != index }
-        updateAnimationTimer()
+        guard let pane = SettingsPane(rawValue: index) else { return }
+        show(pane, animate: true)
     }
     func gestureState(_ feature: GestureFeature) -> NSControl.StateValue? { cards[feature]?.toggle.state }
     func setAnimationProgress(_ value: Double) { for card in cards.values { card.preview.progress = value } }
@@ -303,22 +471,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         keepPointerStationary: Bool = false, gestureOptions: GestureOptions? = nil,
         inputRequested: Bool, targetAvailable: Bool, suspended: Bool = false, message: String
     ) {
-        inputLabel.stringValue =
-            permissions.inputMonitoring ? "✓ Input Monitoring granted" : "○ Input Monitoring required"
-        accessibilityLabel.stringValue =
-            permissions.accessibility && permissions.eventPosting
-            ? "✓ Accessibility granted" : "○ Accessibility required"
-        inputLabel.textColor = permissions.inputMonitoring ? .systemGreen : .secondaryLabelColor
-        accessibilityLabel.textColor =
-            permissions.accessibility && permissions.eventPosting ? .systemGreen : .secondaryLabelColor
-        inputButton.title = permissions.inputMonitoring ? "Open Settings" : "Allow Input Monitoring"
-        accessibilityButton.title =
-            permissions.accessibility && permissions.eventPosting ? "Open Settings" : "Allow Accessibility"
+        let canPost = permissions.accessibility && permissions.eventPosting
+        inputPermission.update(granted: permissions.inputMonitoring)
+        accessibilityPermission.update(granted: canPost)
+        permissionNote.isHidden = permissions.inputMonitoring && canPost
         if targets != self.targets || displays.numberOfItems == 0 {
             self.targets = targets
             displays.removeAllItems()
-            displays.addItem(withTitle: "Choose a display…")
-            displays.addItems(withTitles: targets.map { $0.name })
+            displays.addItem(withTitle: targets.isEmpty ? "No displays found" : "Choose a display…")
+            for target in targets {
+                displays.addItem(withTitle: target.name)
+                if target.isSupportedTouchDisplay {
+                    displays.lastItem?.image = NSImage(
+                        systemSymbolName: "hand.tap", accessibilityDescription: "Supported touchscreen")
+                }
+            }
         }
         if let selected, let index = targets.firstIndex(of: selected) {
             displays.selectItem(at: index + 1)
@@ -326,11 +493,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             displays.selectItem(at: 0)
         }
         let hardwareAvailable = targetAvailable && controllerAvailable
+        let locked = state.isRunning
         displays.isEnabled =
-            !state.isRunning && controllerAvailable && !suspended
+            !locked && controllerAvailable && !suspended
             && (targetAvailable || targets.contains(where: { $0.isSupportedTouchDisplay }))
+        displayRow?.setAvailable(displays.isEnabled || locked)
         stationary.state = keepPointerStationary ? .on : .off
-        stationary.isEnabled = !state.isRunning && hardwareAvailable && !suspended
+        stationary.isEnabled = !locked && hardwareAvailable && !suspended
+        stationaryRow?.setAvailable(stationary.isEnabled)
+        indicators.state = showTouchIndicators ? .on : .off
+        indicators.isEnabled = hardwareAvailable && !suspended
+        indicatorsRow?.setAvailable(indicators.isEnabled)
+        lockedNote.isHidden = !(locked && hardwareAvailable && !suspended)
         let options =
             gestureOptions
             ?? GestureOptions(
@@ -339,38 +513,76 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         for (feature, card) in cards {
             card.update(enabled: options[feature], available: hardwareAvailable && !suspended)
         }
-        indicators.state = showTouchIndicators ? .on : .off
-        indicators.isEnabled = hardwareAvailable && !suspended
-        let canStop = state.isRunning || inputRequested
-        toggle.state = canStop ? .on : .off
-        toggle.isEnabled = canStop || (permissions.canBridge && hardwareAvailable && !suspended)
-        status.stringValue = message
+        let requested = state.isRunning || inputRequested
+        toggle.state = requested ? .on : .off
+        toggle.isEnabled = requested || (permissions.canBridge && hardwareAvailable && !suspended)
+        let blocked = !hardwareAvailable || !permissions.canBridge
+        switch (state, suspended) {
+        case (.running(.input), _):
+            headline.stringValue = "Touch input is on"
+            dot.color = .systemGreen
+        case (.running(.contacts), _):
+            headline.stringValue = "Testing finger contacts"
+            dot.color = .systemBlue
+        case (_, true):
+            headline.stringValue = "Touch input is paused"
+            dot.color = .systemGray
+        case _ where inputRequested:
+            headline.stringValue = "Waiting to resume touch input"
+            dot.color = .systemOrange
+        default:
+            headline.stringValue = "Touch input is off"
+            dot.color = blocked ? .systemOrange : .tertiaryLabelColor
+        }
+        dot.glows = state.isRunning
+        needsAccess = !permissions.canBridge && !state.isRunning
+        setUp.isHidden = !needsAccess || pane == .app
+        detail.stringValue =
+            needsAccess && !inputRequested && hardwareAvailable
+            ? "Allow Input Monitoring and Accessibility to get started." : message
+        detail.toolTip = detail.stringValue
+        header.setAccessibilityValue("\(headline.stringValue). \(detail.stringValue)")
+        canvas.aspectRatio = selected?.geometry.map { $0.bounds.width / max($0.bounds.height, 1) } ?? 16 / 9
+        canvas.placeholder =
+            !hardwareAvailable
+            ? "Connect your ZenScreen to preview touches."
+            : state.isRunning ? "Touch the screen to see your fingers here." : "Turn on touch input to preview touches."
+        if panels.indices.contains(pane.rawValue), window?.isVisible == true {
+            // Notes can appear or wrap differently; keep the pane snug.
+            show(pane, animate: false)
+        }
     }
     func updatePreview(frame: TouchFrame) {
         guard window?.isVisible == true else { return }
         canvas.touches = frame.touches
-        canvas.setAccessibilityValue("\(frame.touches.count) finger contacts")
+        canvas.setAccessibilityValue(
+            frame.touches.count == 1 ? "1 finger on the screen" : "\(frame.touches.count) fingers on the screen")
     }
     func updateLoginItem(status: LoginItemStatus, error: String? = nil) {
         loginStatus = status
-        login.state = status == .enabled ? .on : (status == .requiresApproval ? .mixed : .off)
+        login.state = status == .enabled || status == .requiresApproval ? .on : .off
         login.isEnabled = status != .unavailable
+        loginRow.setAvailable(login.isEnabled)
         loginSettings.isHidden = status != .requiresApproval
-        loginNote.textColor = error == nil ? .secondaryLabelColor : .systemRed
+        // Deactivate before activating so the two never conflict.
+        let showsButton = !loginSettings.isHidden
+        (showsButton ? loginLeadingToSwitch : loginLeadingToButton)?.isActive = false
+        (showsButton ? loginLeadingToButton : loginLeadingToSwitch)?.isActive = true
+        guard let note = loginRow.note else { return }
+        note.textColor = error == nil ? (login.isEnabled ? .secondaryLabelColor : .tertiaryLabelColor) : .systemRed
         if let error {
-            loginNote.stringValue = "Couldn’t update launch at login: \(error)"
+            note.stringValue = "Couldn’t update launch at login: \(error)"
         } else {
             switch status {
             case .enabled, .disabled:
-                loginNote.stringValue =
-                    "Starts in the menu bar when you sign in. Previously active touch input resumes."
+                note.stringValue = "Starts in the menu bar when you sign in, and resumes touch input if it was on."
             case .requiresApproval:
-                loginNote.stringValue = "Waiting for approval in System Settings → General → Login Items."
-            case .unavailable: loginNote.stringValue = "Install ZenTouch in Applications to enable launch at login."
+                note.textColor = .systemOrange
+                note.stringValue = "Waiting for your approval in System Settings → General → Login Items."
+            case .unavailable: note.stringValue = "Move ZenTouch to the Applications folder to launch it at login."
             }
         }
     }
-    @objc private func changeSection() { selectTab(sections.selectedSegment) }
     @objc private func changeLogin() { onLoginChange?(loginStatus == .disabled) }
     @objc private func openLoginSettings() { onLoginSettings?() }
     @objc private func toggleInput() { onToggle?() }
@@ -383,4 +595,41 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc private func changePointer() { onPointerChange?(stationary.state == .on) }
     @objc private func changeIndicators() { onIndicatorsChange?(indicators.state == .on) }
     @objc private func showLogs() { onLogs?() }
+    @objc private func showHelp() { onHelp?() }
+    @objc private func showPermissions() { selectTab(SettingsPane.app.rawValue) }
+}
+
+/// A permission with a clear status symbol and a button only while it's missing.
+private final class PermissionRow {
+    let icon = SettingsStyle.symbol("circle", size: 16, color: .tertiaryLabelColor)
+    let status = SettingsStyle.label("Allowed", size: 12, color: .secondaryLabelColor, wraps: false)
+    let button = NSButton(title: "Allow…", target: nil, action: nil)
+    let row: SettingsRow
+    private let title: String
+
+    init(title: String, note: String) {
+        self.title = title
+        button.controlSize = .small
+        button.bezelColor = .controlAccentColor
+        for view in [status, button] as [NSView] {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        let accessory = NSStackView(views: [status, button])
+        accessory.spacing = 8
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        row = SettingsRow(icon: icon, title: title, note: note, accessory: accessory)
+    }
+
+    func update(granted: Bool) {
+        let name = granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
+        icon.image = NSImage(systemSymbolName: name, accessibilityDescription: granted ? "Allowed" : "Not allowed")?
+            .withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
+        icon.contentTintColor = granted ? .systemGreen : .systemOrange
+        status.isHidden = !granted
+        button.isHidden = granted
+        button.setAccessibilityLabel("Allow \(title)")
+        row.setAccessibilityLabel("\(title): \(granted ? "allowed" : "not allowed")")
+    }
 }

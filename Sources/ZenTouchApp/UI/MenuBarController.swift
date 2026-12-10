@@ -14,9 +14,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let disconnectedIcon = MenuBarController.icon(
         "MenuBarDisconnectedTemplate", fallback: "display.trianglebadge.exclamationmark")
     private let item = NSStatusBar.system.statusItem(withLength: 32)
-    private let toggle = NSMenuItem(title: "Active", action: nil, keyEquivalent: "")
-    private let input = NSMenuItem(title: "Input Monitoring", action: nil, keyEquivalent: "")
-    private let accessibility = NSMenuItem(title: "Accessibility", action: nil, keyEquivalent: "")
+    private let status = NSMenuItem(title: "Touch Input Off", action: nil, keyEquivalent: "")
+    private let statusView = MenuStatusView()
+    private let toggle = NSMenuItem(title: "Touch Input", action: nil, keyEquivalent: "")
+    private let permissionsSeparator = NSMenuItem.separator()
+    private let input = NSMenuItem(title: "Allow Input Monitoring…", action: nil, keyEquivalent: "")
+    private let accessibility = NSMenuItem(title: "Allow Accessibility…", action: nil, keyEquivalent: "")
     var onToggle: (() -> Void)?
     var onSettings: (() -> Void)?
     var onInputSettings: (() -> Void)?
@@ -34,17 +37,29 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let menu = NSMenu(title: AppIdentity.name)
         menu.autoenablesItems = false
         menu.delegate = self
+        status.isEnabled = false
+        status.view = statusView
+        menu.addItem(status)
         bind(toggle, #selector(toggleInput))
+        // A blank off-state image keeps the state column, so every title lines up
+        // with the status text and the checkmark shares the status light's column.
+        let check = NSImage(named: NSImage.menuOnStateTemplateName)
+        toggle.offStateImage = NSImage(size: check?.size ?? NSSize(width: 12, height: 12))
         menu.addItem(toggle)
-        menu.addItem(action("Settings…", #selector(showSettings), key: ","))
-        menu.addItem(.separator())
+        menu.addItem(permissionsSeparator)
         bind(input, #selector(openInputSettings))
         bind(accessibility, #selector(openAccessibilitySettings))
         menu.addItem(input)
         menu.addItem(accessibility)
         menu.addItem(.separator())
-        menu.addItem(action("Open Logs Folder", #selector(showLogs)))
+        menu.addItem(action("Settings…", #selector(showSettings), key: ","))
+        menu.addItem(.separator())
         menu.addItem(action("ZenTouch Help", #selector(showHelp)))
+        // Hold Option to reveal the logs, as system menus do for diagnostics.
+        let logs = action("Open Logs Folder", #selector(showLogs))
+        logs.isAlternate = true
+        logs.keyEquivalentModifierMask = .option
+        menu.addItem(logs)
         menu.addItem(action("About ZenTouch", #selector(showAbout)))
         menu.addItem(.separator())
         menu.addItem(action("Quit ZenTouch", #selector(quit), key: "q"))
@@ -81,32 +96,43 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         inputRequested: Bool, suspended: Bool = false, unavailableReason: String? = nil
     ) {
         let label: String
+        let color: NSColor
         let hardwareAvailable = targetAvailable && controllerAvailable
+        let canPost = permissions.accessibility && permissions.eventPosting
         if !hardwareAvailable {
-            label =
-                (unavailableReason ?? "ZenScreen unavailable")
-                + (inputRequested ? " Waiting to resume touch input." : "")
+            label = inputRequested ? "Waiting for ZenScreen" : "ZenScreen Not Connected"
+            color = .systemOrange
         } else if suspended {
             label = "Touch Input Paused"
+            color = .systemGray
         } else {
             switch state {
-            case .stopped: label = inputRequested ? "Waiting to Resume Touch Input" : "Stopped"
-            case .running(.contacts): label = "Testing Contacts"
-            case .running(.input): label = "Touch Input Active"
+            case .stopped:
+                label = inputRequested ? "Waiting to Resume" : "Touch Input Off"
+                color = inputRequested || !permissions.canBridge ? .systemOrange : .systemGray
+            case .running(.contacts):
+                label = "Testing Contacts"
+                color = .systemBlue
+            case .running(.input):
+                label = "Touch Input On"
+                color = .systemGreen
             }
         }
+        status.title = label
+        let detail = !hardwareAvailable ? (unavailableReason ?? "Connect your ZenScreen’s USB cable.") : nil
+        statusView.update(label: label, detail: detail, color: color, live: state.isRunning)
         let icon = hardwareAvailable ? connectedIcon : disconnectedIcon
         if item.button?.image !== icon { item.button?.image = icon }
-        item.button?.toolTip = "ZenTouch — \(label)"
+        item.button?.toolTip = "ZenTouch — \(label)" + (detail.map { "\n\($0)" } ?? "")
         item.button?.setAccessibilityValue(label)
+        // Dim the icon while input is off so the menu bar shows state at a glance.
+        item.button?.appearsDisabled = hardwareAvailable && !state.isRunning
         toggle.state = inputRequested ? .on : .off
         toggle.isEnabled =
             inputRequested || (permissions.canBridge && hardwareAvailable && !suspended)
-        input.title = "Input Monitoring\(permissions.inputMonitoring ? " Granted" : " Required")"
-        input.state = permissions.inputMonitoring ? .on : .off
-        accessibility.title =
-            "Accessibility\(permissions.accessibility && permissions.eventPosting ? " Granted" : " Required")"
-        accessibility.state = permissions.accessibility && permissions.eventPosting ? .on : .off
+        input.isHidden = permissions.inputMonitoring
+        accessibility.isHidden = canPost
+        permissionsSeparator.isHidden = input.isHidden && accessibility.isHidden
     }
     func menuWillOpen(_ menu: NSMenu) { onRefresh?() }
     @objc private func toggleInput() { onToggle?() }
@@ -126,4 +152,55 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
     @objc private func quit() { NSApp.terminate(nil) }
     deinit { NSStatusBar.system.removeStatusItem(item) }
+}
+
+/// The menu's first line: a status light and the current state, with the
+/// reason underneath when the touchscreen isn't available.
+private final class MenuStatusView: NSView {
+    private let dot = StatusDot()
+    private let label = NSTextField(labelWithString: "")
+    private let detail = NSTextField(wrappingLabelWithString: "")
+    private var height: NSLayoutConstraint?
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+        label.font = .menuFont(ofSize: 0)
+        label.textColor = .secondaryLabelColor
+        detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        detail.textColor = .tertiaryLabelColor
+        detail.preferredMaxLayoutWidth = 228
+        for view in [dot, label, detail] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        height = heightAnchor.constraint(equalToConstant: 26)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
+            dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            dot.centerYAnchor.constraint(equalTo: label.centerYAnchor),
+            dot.widthAnchor.constraint(equalToConstant: 12),
+            dot.heightAnchor.constraint(equalToConstant: 12),
+            label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 7),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            detail.leadingAnchor.constraint(equalTo: label.leadingAnchor),
+            detail.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            detail.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 1),
+            height!,
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func update(label text: String, detail reason: String?, color: NSColor, live: Bool) {
+        label.stringValue = text
+        detail.stringValue = reason ?? ""
+        detail.isHidden = reason == nil
+        dot.color = color
+        dot.glows = live
+        let extra = reason.map { _ in ceil(detail.intrinsicContentSize.height) + 4 } ?? 0
+        height?.constant = 26 + extra
+        setAccessibilityLabel([text, reason].compactMap { $0 }.joined(separator: ". "))
+    }
 }
